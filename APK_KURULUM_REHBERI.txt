@@ -1,0 +1,46 @@
+TAKTIK TELSIZ A7 - INTERNETSIZ ANDROID APK PROJESI
+==================================================
+
+Bu paket, Chrome veya baska bir tarayici acmadan dogrudan Samsung Galaxy A7 (2016)
+telefona kurulup simgeden acilan hafif Android APK kaynak projesidir.
+mobil_telsiz_a7.html dosyasi uygulamanin icine gomuludur; internet yokken de
+hemen acilir.
+
+NOT: Bu web ortami icinde Java / Android SDK bulunmadigindan hazir derlenmis
+.apk dosyasi dogrudan uretilemez; asagidaki 2 kolay yoldan biriyle 2 dakikada
+kendi .apk dosyanizi alabilirsiniz.
+
+--------------------------------------------------
+YOL 1 (EN KOLAY - ESKI / 32-BIT HP 500 DAHIL): GITHUB ACTIONS
+--------------------------------------------------
+1. Bu ZIP icindeki tum dosya ve klasorleri (.github klasoru dahil) GitHub'da
+   yeni bir depoya (repo) yukleyin.
+2. Deponun "Actions" sekmesine girin.
+3. "Build Taktik Telsiz A7 APK" islemi otomatik calisir (~2 dakika).
+4. Islem bitince "Artifacts" bolumunden "TaktikTelsiz-A7-APK" dosyasini indirin.
+5. Icindeki app-debug.apk dosyasini USB veya WhatsApp ile Samsung A7'ye atip
+   dokunarak kurun ("Bilinmeyen kaynaklara izin ver" secenegini acin).
+
+--------------------------------------------------
+YOL 2: 64-BIT WINDOWS'TA ANDROID STUDIO
+--------------------------------------------------
+1. Android Studio ile bu klasoru (android_a7_apk) acin.
+2. Gradle senkronizasyonu bitince ust menuden:
+   Build -> Build Bundle(s) / APK(s) -> Build APK(s)
+3. Olusan app-debug.apk dosyasi:
+   app/build/outputs/apk/debug/app-debug.apk
+
+--------------------------------------------------
+INTERNETSIZ NASIL KULLANILIR?
+--------------------------------------------------
+1. Uygulamayi (Taktik Telsiz A7) telefon simgesinden acin (Chrome/internet gerekmez).
+2. Bilgisayar ve telefonlari ayni Wi-Fi'ye veya telefonun Kisisel Erisim
+   Noktasina (Hotspot - internet paketi gerekmez) baglayin.
+3. Bilgisayarda MOBIL_SUNUCU_BASLAT.bat (Windows) veya MOBIL_SUNUCU_BASLAT.sh
+   (Linux) dosyasini calistirin. Ekranda cikan IP adresini (ornek:
+   http://192.168.43.5:8090) uygulamada Baglan -> Sunucu Adresi kutusuna yazin.
+4. Ayni oda kodunu girip Baglan'a basin. Mandal sesi, duz konusma, efektler,
+   mesaj, dosya gonderme/indirme (5 MB), cizim ve kamera internetsiz calisir.
+
+NOT: Indirilen dosyalar ve PNG cizimler telefonun Downloads/TaktikTelsiz
+klasorune kaydedilir.
