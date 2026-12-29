@@ -321,9 +321,9 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
     <section class="tab" id="tab-baglan">
       <div class="card">
         <div class="card-hd"><span>Sunucu Acma ve Baglanma</span><span id="connLbl" style="color:#fda4af">Kapali</span></div>
-        <label class="lbl">Sunucu Adresi (PC / Hotspot veya Bulut)</label>
-        <input class="inp mono" id="srvInp" placeholder="http://192.168.1.10:8090">
-        <div class="muted-txt" style="margin:4px 0 8px">Ayni Wi-Fi veya Hotspot'ta PC'de acilan MOBIL_SUNUCU_BASLAT adresini girin.</div>
+        <label class="lbl">Sunucu Adresi (PC Direkt :9999 / Hotspot :8090 / Bulut)</label>
+        <input class="inp mono" id="srvInp" placeholder="192.168.1.10:9999 veya http://...">
+        <div class="muted-txt" style="margin:4px 0 8px">APK icinde Windows PC QR (192.168.x.x:9999 veya Pinggy) dogrudan baglanir; tarayicida bulut veya :8090 kullanin.</div>
         <div class="grid2">
           <div>
             <label class="lbl">Cagri Kodu / Adiniz</label>
@@ -538,6 +538,9 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
     rx: 0,
     pingMs: null,
     pingTimer: null,
+    desktopMode: false,
+    desktopHost: '',
+    desktopFp: '',
     qrStream: null,
     qrTimer: null,
     chessMode: 'local',
@@ -842,22 +845,23 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
             var v = Math.max(-1, Math.min(1, raw[i]*state.micGain));
             gained[i] = v; sumIn += v*v;
           }
-          var ratio = ctx.sampleRate / 12000;
+          var targetSr = state.desktopMode ? 16000 : 12000;
+          var ratio = ctx.sampleRate / targetSr;
           var nLen = Math.max(1, Math.round(gained.length / ratio));
           var ds = new Float32Array(nLen);
           for(i=0;i<nLen;i++){
             ds[i] = gained[Math.min(gained.length-1, Math.floor(i*ratio))];
           }
-          var fx = applyFx(ds, 12000, state.effect), sumFx=0;
+          var fx = applyFx(ds, targetSr, state.effect), sumFx=0;
           for(i=0;i<fx.length;i++) sumFx += fx[i]*fx[i];
           var mp = Math.min(100, Math.round(Math.sqrt(sumIn/raw.length)*480));
           var dp = Math.min(100, Math.round(Math.sqrt(sumFx/Math.max(1,fx.length))*420));
           el('vuMic').style.width = mp + '%'; el('vuMicTxt').textContent = mp + '%';
           el('vuDsp').style.width = dp + '%'; el('vuDspTxt').textContent = dp + '%';
           if(state.sidetone && state.sideVol > 0.01 && !state.allMuted){
-            playFloatChunk(fx, 12000, state.effect, state.sideVol * state.spkVol, true);
+            playFloatChunk(fx, targetSr, state.effect, state.sideVol * state.spkVol, true);
           }
-          sendWs({type:'audio',data:floatToB64(fx),sampleRate:12000,effect:state.effect,channel:state.channel});
+          sendWs({type:'audio',data:floatToB64(fx),sampleRate:targetSr,effect:state.effect,channel:state.channel});
         };
         micSrc.connect(micProc); micProc.connect(micMute); micMute.connect(ctx.destination);
         capturing = true;
@@ -1021,9 +1025,232 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
     }catch(e){ cb(null); }
   }
 
+  // ---- Native Android TCP Bridge (Windows askeri_telsiz_ultra.py port 9999) ----
+  function hasDesktopBridge(){
+    return !!(window.AndroidBridge && typeof window.AndroidBridge.tcpConnect === 'function');
+  }
+  function parseDesktopTarget(raw){
+    var s = String(raw || '').trim();
+    if(!s || s.indexOf('http://') === 0 || s.indexOf('https://') === 0 || s.indexOf('ws://') === 0 || s.indexOf('wss://') === 0){
+      return null;
+    }
+    var pass = '';
+    var addr = s;
+    var bar = s.indexOf('|');
+    if(bar >= 0){
+      addr = s.slice(0, bar).trim();
+      pass = s.slice(bar + 1).trim();
+    }
+    if(addr.indexOf('tcp://') === 0) addr = addr.slice(6);
+    var slash = addr.indexOf('/');
+    if(slash >= 0) addr = addr.slice(0, slash);
+    var has9999 = addr.indexOf(':9999') >= 0;
+    var isPinggy = addr.toLowerCase().indexOf('pinggy') >= 0;
+    var isTcpScheme = s.indexOf('tcp://') === 0;
+    var hasBar = bar >= 0 && addr.indexOf(':') > 0;
+    if(!has9999 && !isPinggy && !isTcpScheme && !hasBar) return null;
+    var host = addr, port = 9999;
+    var col = addr.lastIndexOf(':');
+    if(col > 0){
+      host = addr.slice(0, col).trim();
+      var pNum = parseInt(addr.slice(col + 1), 10);
+      if(pNum > 0 && pNum <= 65535) port = pNum;
+    }
+    if(!host) return null;
+    return {host: host, port: port, pass: pass};
+  }
+  function desktopChannelLabel(ch){
+    var c = String(ch || state.channel || '');
+    if(c.indexOf('121') >= 0) return 'GUARD';
+    if(c.indexOf('118') >= 0) return 'TOWER';
+    return 'ALPHA';
+  }
+  function ensureDesktopPeer(name, st, talking){
+    if(!name || name === state.name) return;
+    var found = null, i;
+    for(i=0;i<state.peers.length;i++){
+      if(state.peers[i].id === name || state.peers[i].name === name){ found = state.peers[i]; break; }
+    }
+    if(!found){
+      found = {id: name, name: name, status: st || 'Cevrimici', channel: state.channel, talking: !!talking, device: 'win-pc'};
+      state.peers.push(found);
+      renderPeers(); renderDmChips(); updateConnUi();
+    } else {
+      var changed = false;
+      if(st && found.status !== st){ found.status = st; changed = true; }
+      if(talking !== undefined && found.talking !== !!talking){ found.talking = !!talking; changed = true; }
+      if(changed) renderPeers();
+    }
+  }
+  function desktopSendObject(obj){
+    if(!hasDesktopBridge() || !state.desktopMode) return false;
+    var t = obj.type;
+    if(t === 'audio'){
+      window.AndroidBridge.tcpSend('SES', 'HERKES', desktopChannelLabel(obj.channel), String(obj.data||''), false);
+      state.tx++; el('statPkt').textContent = state.tx + ' / ' + state.rx;
+      return true;
+    }
+    if(t === 'chat'){
+      window.AndroidBridge.tcpSend('YAZI', 'HERKES', desktopChannelLabel(state.channel), String(obj.text||''), true);
+      state.tx++; el('statPkt').textContent = state.tx + ' / ' + state.rx;
+      return true;
+    }
+    if(t === 'private_chat'){
+      window.AndroidBridge.tcpSend('OZEL_YAZI', String(obj.to||'HERKES'), desktopChannelLabel(state.channel), String(obj.text||''), true);
+      state.tx++; el('statPkt').textContent = state.tx + ' / ' + state.rx;
+      return true;
+    }
+    if(t === 'talk_state' && obj.talking === false){
+      window.AndroidBridge.tcpSend('TELSIZ_DURUM', 'HERKES', desktopChannelLabel(state.channel), 'MANDAL_BIRAKILDI', true);
+      return true;
+    }
+    if(t === 'status'){
+      window.AndroidBridge.tcpSend('PILOT_DURUM', 'HERKES', '', String(obj.status || state.status || 'Cevrimici'), true);
+      return true;
+    }
+    if(t === 'file' && obj.data){
+      var dStr = String(obj.data), comma = dStr.indexOf(',');
+      var b64 = comma >= 0 ? dStr.slice(comma + 1) : dStr;
+      window.AndroidBridge.tcpSend('DOSYA', 'HERKES', String(obj.name||'dosya.bin').replace(/[:|]/g,'_'), b64, false);
+      state.tx++; el('statPkt').textContent = state.tx + ' / ' + state.rx;
+      return true;
+    }
+    if(t === 'video_frame' && obj.data){
+      var vStr = String(obj.data), vc = vStr.indexOf(',');
+      var vb64 = vc >= 0 ? vStr.slice(vc + 1) : vStr;
+      window.AndroidBridge.tcpSend('KAMERA_KARE', 'HERKES', '320x240', vb64, false);
+      state.tx++; el('statPkt').textContent = state.tx + ' / ' + state.rx;
+      return true;
+    }
+    if(t === 'video_stop'){
+      window.AndroidBridge.tcpSend('KAMERA_DURUM', 'HERKES', '', 'DURDU', true);
+      return true;
+    }
+    if(t === 'draw_clear'){
+      window.AndroidBridge.tcpSend('CIZIM_TEMIZLE', 'HERKES', '', 'TEMIZLE', true);
+      return true;
+    }
+    return false;
+  }
+  window.__onDesktopEvent = function(ev){
+    if(!ev || !ev.type) return;
+    if(ev.type === 'status'){
+      el('connErr').style.display = 'none';
+      el('connLbl').textContent = 'Baglaniyor...';
+      el('connLbl').style.color = '#fbbf24';
+      el('hdrSub').textContent = String(ev.message || 'Baglaniyor...');
+    } else if(ev.type === 'connected'){
+      state.connected = true;
+      state.desktopMode = true;
+      state.desktopHost = (ev.host || '') + ':' + (ev.port || 9999);
+      state.desktopFp = String(ev.fingerprint || '');
+      state.selfId = String(ev.name || state.name);
+      state.peers = [];
+      state.chessMode = 'local';
+      el('connErr').style.display = 'none';
+      updateConnUi(); renderPeers(); renderDmChips(); renderFeed();
+      toast('Windows PC baglandi (AES-256-GCM)');
+    } else if(ev.type === 'identity'){
+      if(ev.name){
+        state.name = String(ev.name);
+        state.selfId = state.name;
+        el('nameInp').value = state.name;
+      }
+      if(ev.conflict) toast('Yeni rumuz atandi: ' + state.name);
+      updateConnUi();
+    } else if(ev.type === 'ping'){
+      state.pingMs = Number(ev.ms) || 1;
+      el('statPing').textContent = state.pingMs + ' ms';
+      updateConnUi();
+    } else if(ev.type === 'audio'){
+      state.rx++;
+      ensureDesktopPeer(String(ev.sender||'PC'), 'Cevrimici', true);
+      if(!state.allMuted && !state.peerMute[ev.sender] && ev.data){
+        playFloatChunk(b64ToFloat(String(ev.data)), Number(ev.sampleRate)||16000, 'normal', state.spkVol, false);
+      }
+    } else if(ev.type === 'talk_end'){
+      ensureDesktopPeer(String(ev.sender||'PC'), 'Cevrimici', false);
+    } else if(ev.type === 'peer_status'){
+      ensureDesktopPeer(String(ev.sender||'PC'), String(ev.status||'Cevrimici'), false);
+    } else if(ev.type === 'chat'){
+      state.rx++;
+      ensureDesktopPeer(String(ev.sender||'PC'), 'Cevrimici', false);
+      state.messages.push({id:'pc-'+Date.now()+'-'+Math.random(), sender:String(ev.sender||'PC'), senderId:String(ev.sender||'PC'), text:String(ev.text||''), ts:Date.now()});
+      playMsgBeep();
+      if(state.tab !== 'mesaj'){ state.unread++; updateBadge(); }
+      renderFeed();
+    } else if(ev.type === 'private_chat'){
+      state.rx++;
+      ensureDesktopPeer(String(ev.sender||'PC'), 'Cevrimici', false);
+      state.privateMessages.push({id:'pcdm-'+Date.now()+'-'+Math.random(), sender:String(ev.sender||'PC'), senderId:String(ev.sender||'PC'), toId:state.selfId, isPrivate:true, text:String(ev.text||''), ts:Date.now()});
+      playMsgBeep();
+      if(state.tab !== 'mesaj'){ state.unread++; updateBadge(); }
+      renderFeed();
+    } else if(ev.type === 'file'){
+      state.rx++;
+      ensureDesktopPeer(String(ev.sender||'PC'), 'Cevrimici', false);
+      state.files.push({id:'pcf-'+Date.now(), sender:String(ev.sender||'PC'), name:String(ev.name||'dosya.bin').replace(/[\\/]/g,'_'), mime:'application/octet-stream', size:Number(ev.size)||0, data:String(ev.data||''), ts:Date.now()});
+      playMsgBeep();
+      if(state.tab !== 'mesaj'){ state.unread++; updateBadge(); }
+      renderFeed(); toast('PC dosya alindi: ' + (ev.name||'dosya'));
+    } else if(ev.type === 'video_frame'){
+      state.rx++;
+      if(ev.data && String(ev.data).indexOf('data:image/') === 0){
+        el('remoteImg').src = ev.data; el('remoteImg').style.display='block'; el('remotePh').style.display='none';
+        el('remoteLbl').textContent = 'PC Canli: ' + String(ev.sender||'PC');
+      }
+    } else if(ev.type === 'video_stop'){
+      el('remoteImg').style.display='none'; el('remotePh').style.display='block'; el('remoteLbl').textContent='Karsi Cihaz Yayini';
+    } else if(ev.type === 'tunnel_switch'){
+      state.desktopHost = String(ev.address || state.desktopHost);
+      toast('22 dk tunel yenilendi: ' + state.desktopHost);
+      updateConnUi();
+    } else if(ev.type === 'error'){
+      el('connErr').textContent = String(ev.message || 'Baglanti hatasi');
+      el('connErr').style.display = 'block';
+      el('connDot').className = 'dot';
+      toast(String(ev.message || 'PC baglanti hatasi'));
+    } else if(ev.type === 'disconnected'){
+      if(state.desktopMode){
+        state.connected = false;
+        state.desktopMode = false;
+        state.desktopFp = '';
+        state.pingMs = null;
+        state.pttHeld = false; state.openMic = false; stopMic();
+        updateConnUi();
+      }
+    }
+    el('statPkt').textContent = state.tx + ' / ' + state.rx;
+  };
+  function connectDesktopDirect(target){
+    if(!hasDesktopBridge()){
+      el('connErr').textContent = 'PC :9999 QR baglantisi icin Android APK kullanin (tarayicilar dogrudan TCP acamaz).';
+      el('connErr').style.display = 'block';
+      el('qrScanStatus').textContent = 'Windows QR (9999) algilandi. Direkt baglanti icin APK uygulamasini kullanin.';
+      toast('Direkt :9999 icin APK gerekir');
+      return;
+    }
+    var nm = el('nameInp').value.trim() || state.name;
+    var pw = target.pass !== undefined && target.pass !== '' ? target.pass : el('e2eeInp').value.trim();
+    state.name = nm;
+    state.serverUrl = target.host + ':' + target.port;
+    localStorage.setItem('a7_srv', state.serverUrl);
+    localStorage.setItem('a7_name', nm);
+    el('srvInp').value = state.serverUrl;
+    el('connErr').style.display = 'none';
+    disconnectRoom();
+    state.desktopMode = true;
+    state.desktopHost = target.host + ':' + target.port;
+    el('connDot').className = 'dot wait';
+    window.AndroidBridge.tcpConnect(target.host, target.port, nm, pw);
+  }
+
   // ---- WebSocket ----
   var E2E_KINDS = {chat:1, private_chat:1, audio:1, file:1, video_frame:1, draw_shape:1, chess_move:1};
   function sendWs(obj){
+    if(state.desktopMode && state.connected){
+      return desktopSendObject(obj);
+    }
     if(state.ws && state.ws.readyState === 1){
       if(e2eeKey && E2E_KINDS[obj.type]){ encSend(obj); return true; }
       state.ws.send(JSON.stringify(obj));
@@ -1044,12 +1271,18 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
   window.disconnectRoom = function(){
     if(state.pingTimer){ clearInterval(state.pingTimer); state.pingTimer=null; }
     if(state.ws){ try{ state.ws.close(); }catch(e){} state.ws=null; }
+    if(state.desktopMode && hasDesktopBridge()){
+      try{ window.AndroidBridge.tcpDisconnect(); }catch(e){}
+    }
+    state.desktopMode = false; state.desktopFp = '';
     state.connected = false; state.pingMs = null;
     state.pttHeld = false; state.openMic = false; stopMic();
     updateConnUi();
   };
   window.connectRoom = function(overrideRoom, overrideSrv){
     var sUrl = overrideSrv !== undefined ? overrideSrv : (el('srvInp').value.trim() || state.serverUrl);
+    var dt = parseDesktopTarget(sUrl);
+    if(dt){ connectDesktopDirect(dt); return; }
     var rm = (overrideRoom !== undefined ? overrideRoom : (el('roomInp').value.trim() || state.room)).toUpperCase().replace(/[^A-Z0-9-]/g,'').slice(0,12) || 'TR-1000';
     var nm = el('nameInp').value.trim() || state.name;
     state.serverUrl = sUrl; state.room = rm; state.name = nm;
@@ -1223,15 +1456,17 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
     connectRoom(code);
   };
   function updateConnUi(){
-    el('hdrRoom').textContent = state.room;
-    el('shareRoom').textContent = state.room;
+    el('hdrRoom').textContent = state.desktopMode ? 'PC DIREKT' : state.room;
+    el('shareRoom').textContent = state.desktopMode ? state.desktopHost : state.room;
     el('connDot').className = state.connected ? 'dot ok' : 'dot';
     el('offBanner').style.display = state.connected ? 'none' : 'flex';
     el('btnDisc').style.display = state.connected ? 'flex' : 'none';
-    el('connLbl').textContent = state.connected ? 'Bagli' : 'Kapali';
+    el('connLbl').textContent = state.connected ? (state.desktopMode ? 'PC Bagli' : 'Bagli') : 'Kapali';
     el('connLbl').style.color = state.connected ? '#34d399' : '#fda4af';
-    var aesTag = e2eeFp ? (' - AES [' + e2eeFp.slice(0,6) + ']') : '';
-    el('hdrSub').textContent = state.connected ? (state.channel + ' MHz - ' + state.peers.length + ' cihaz' + (state.pingMs?(' - ' + state.pingMs + ' ms'):'') + aesTag) : ('Bagli degil - Baglan sekmesinden girin' + aesTag);
+    var activeFp = state.desktopMode ? state.desktopFp : e2eeFp;
+    var aesTag = activeFp ? (' - AES [' + activeFp.slice(0,6) + ']') : '';
+    var prefix = state.desktopMode ? (state.desktopHost + ' - ') : (state.channel + ' MHz - ');
+    el('hdrSub').textContent = state.connected ? (prefix + state.peers.length + ' cihaz' + (state.pingMs?(' - ' + state.pingMs + ' ms'):'') + aesTag) : ('Bagli degil - Baglan sekmesinden girin' + aesTag);
     renderQr();
   }
 
@@ -1907,9 +2142,11 @@ html,body{margin:0;padding:0;background:#060913;color:#e2e8f0;font-family:system
   }
   function parseLinkAndJoin(raw){
     var s = String(raw||'').trim(); if(!s) return;
-    if(s.indexOf(':9999') >= 0){
-      el('qrScanStatus').textContent = 'Bu QR masaustu TCP (port 9999) odasina ait. Telefon icin PCde MOBIL_SUNUCU_BASLAT (port 8090) acip onun QR kodunu okutun.';
-      toast('Masaustu QR (9999) algilandi - 8090 QR okutun');
+    var dt = parseDesktopTarget(s);
+    if(dt){
+      el('qrScanStatus').textContent = 'Windows PC QR algilandi: ' + dt.host + ':' + dt.port;
+      connectDesktopDirect(dt);
+      setTab('telsiz');
       return;
     }
     if(s.indexOf('http://')===0 || s.indexOf('https://')===0){
