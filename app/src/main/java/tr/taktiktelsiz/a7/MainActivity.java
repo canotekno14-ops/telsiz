@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 1002;
 
     private WebView webView;
+    private DesktopTcpBridge desktopTcp;
     private ValueCallback<Uri[]> filePathCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -60,7 +61,8 @@ public class MainActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
 
-        webView.addJavascriptInterface(new AndroidBridge(this), "AndroidBridge");
+        desktopTcp = new DesktopTcpBridge(this, webView);
+        webView.addJavascriptInterface(new AndroidBridge(this, desktopTcp), "AndroidBridge");
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -165,11 +167,52 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        if (desktopTcp != null) {
+            desktopTcp.disconnect();
+        }
+        super.onDestroy();
+    }
+
     private static class AndroidBridge {
         private final Context ctx;
+        private final DesktopTcpBridge tcp;
 
-        AndroidBridge(Context ctx) {
+        AndroidBridge(Context ctx, DesktopTcpBridge tcp) {
             this.ctx = ctx;
+            this.tcp = tcp;
+        }
+
+        @JavascriptInterface
+        public boolean isDesktopTcpSupported() {
+            return tcp != null;
+        }
+
+        @JavascriptInterface
+        public void tcpConnect(String host, int port, String name, String roomPass) {
+            if (tcp != null) {
+                tcp.connect(host, port, name, roomPass);
+            }
+        }
+
+        @JavascriptInterface
+        public void tcpDisconnect() {
+            if (tcp != null) {
+                tcp.disconnect();
+            }
+        }
+
+        @JavascriptInterface
+        public boolean tcpIsConnected() {
+            return tcp != null && tcp.isConnected();
+        }
+
+        @JavascriptInterface
+        public void tcpSend(String type, String target, String extra, String dataB64, boolean isUtf8) {
+            if (tcp != null) {
+                tcp.sendFromJs(type, target, extra, dataB64, isUtf8);
+            }
         }
 
         @JavascriptInterface
